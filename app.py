@@ -101,13 +101,17 @@ def boules(nom, numeros, classe):
     return f"<span class=nom>{nom}</span>" + "".join(f"<span class='boule {classe}'>{n}</span>" for n in numeros)
 
 
-def page(actif):
+def page(actif, statique=False):
     debut, fin = periode()
     corps = []
-    onglets = "".join(f"<a href='/?jeu={j}'{' class=actif aria-current=page' if j == actif else ''}>{g['titre']}</a>"
+    liens = {"loto": "./", "euro": "euro.html"} if statique else {j: f"/?jeu={j}" for j in GAMES}
+    maj = (f"Mis à jour le {datetime.now():%d/%m/%Y à %H:%M}." if statique
+           else f"<a href='/actualiser?jeu={actif}'>Actualiser</a>")
+    onglets = "".join(f"<a href='{liens[j]}'{' class=actif aria-current=page' if j == actif else ''}>{g['titre']}</a>"
                       for j, g in GAMES.items())
     for jeu, g in [(actif, GAMES[actif])]:
-        actualiser(jeu)
+        if not statique:
+            actualiser(jeu)
         corps.append("<section>")
         if jeu in erreurs:
             corps.append(f"<p class=alerte>Téléchargement impossible : {html.escape(erreurs[jeu])}</p>")
@@ -130,8 +134,8 @@ def page(actif):
                 details.append(f"<tr><td>{nom}<td><b>{n}</b><td>{rang}<td>{depuis}<td>{anciennete}<td>{score}")
         corps.append(f"<div class=grille><h2>Grille 1 : les moins sortis</h2><p>{''.join(rares)}</p></div>")
         corps.append(f"<div class=grille><h2>Grille 2 : rang et date de sortie</h2><p>{''.join(mixtes)}</p>"
-                     "<table><tr><th>Type<th>N°<th>Rang<th>Dernière sortie<th>Jours<th>Rang d'ancienneté<th>Score</tr>"
-                     f"{''.join(details)}</table>"
+                     "<div class=defile><table><tr><th>Type<th>N°<th>Rang<th>Dernière sortie<th>Jours<th>Rang d'ancienneté<th>Score</tr>"
+                     f"{''.join(details)}</table></div>"
                      "<p><small>Score = rang + rang d'ancienneté : plus il est bas, plus le numéro est rare et absent depuis longtemps.</small></p></div>")
         corps.append("<p><small>Aucune de ces grilles n'a plus de chances de gagner qu'une autre.</small></p>")
         corps.append("<div class=groupes>")
@@ -155,8 +159,15 @@ nav a.actif{{background:#246;color:#fff}}
 .groupes{{display:flex;flex-wrap:wrap;gap:1.5rem;align-items:flex-start}}
 table{{border-collapse:collapse;background:#fff}} caption{{font-weight:600;padding:.3rem}}
 td,th{{border:1px solid #ddd;padding:.2rem .6rem;text-align:right}} .alerte{{color:#b00}}
+.defile{{overflow-x:auto}}
+@media (max-width:600px){{
+body{{margin:.6rem;font-size:.9rem}} h1{{font-size:1.4rem}}
+.groupes{{gap:.6rem}} td,th{{padding:.2rem .3rem}} .grille{{padding:0 .6rem .6rem}}
+.boule{{width:2.3rem;height:2.3rem}} .grille .nom{{flex-basis:100%;margin:0}}
+nav a{{flex:1;text-align:center;padding:.8rem}}
+}}
 </style><h1>Numéros les moins sortis</h1>
-<p>Du {debut + timedelta(days=1):%d/%m/%Y} au {fin:%d/%m/%Y} (12 mois glissants). <a href='/actualiser?jeu={actif}'>Actualiser</a></p>
+<p>Du {debut + timedelta(days=1):%d/%m/%Y} au {fin:%d/%m/%Y} (12 mois glissants). {maj}</p>
 <p>Les tirages sont indépendants : un numéro peu sorti n'a pas plus de chances de sortir.</p>
 <nav>{onglets}</nav>
 <main>{''.join(corps)}</main>"""
@@ -195,6 +206,19 @@ def surveiller():
         time.sleep(3600)
 
 
+def generer(dossier):
+    """Écrit le site statique ; échoue sans rien écrire si un téléchargement rate."""
+    for jeu in GAMES:
+        actualiser(jeu, forcer=True)
+    if erreurs:
+        sys.exit(f"Téléchargement impossible : {erreurs}")
+    sortie = Path(dossier)
+    sortie.mkdir(exist_ok=True)
+    for jeu, nom in (("loto", "index.html"), ("euro", "euro.html")):
+        (sortie / nom).write_text(page(jeu, statique=True), encoding="utf-8")
+        print("écrit", sortie / nom)
+
+
 def controler():
     for jeu, g in GAMES.items():
         _, tirages = donnees(jeu)
@@ -210,6 +234,8 @@ def controler():
 if __name__ == "__main__":
     if "--check" in sys.argv:
         controler()
+    elif "--build" in sys.argv:
+        generer(Path(__file__).resolve().parent / "site")
     else:
         threading.Thread(target=surveiller, daemon=True).start()
         print(f"http://127.0.0.1:{PORT}")
