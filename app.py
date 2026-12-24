@@ -1,0 +1,216 @@
+"""Classement des numéros Loto / EuroMillions sur 12 mois glissants (données FDJ)."""
+import csv, html, io, sys, threading, time, zipfile
+from datetime import date, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+from urllib.request import Request, urlopen
+
+DATA = Path(__file__).resolve().parent / "data"
+BASE = "https://www.sto.api.fdj.fr/anonymous/service-draw-info/v3/documentations/1a2b3c4d-9876-4562-b3fc-2c963f66"
+PORT = 8765
+GAMES = {
+    "loto": {"titre": "Loto", "url": BASE + "afp6", "jours": (0, 2, 5),
+             "groupes": [("Numéros", [f"boule_{i}" for i in range(1, 6)], 49),
+                         ("Numéro chance", ["numero_chance"], 10)]},
+    "euro": {"titre": "EuroMillions", "url": BASE + "afe6", "jours": (1, 4),
+             "groupes": [("Numéros", [f"boule_{i}" for i in range(1, 6)], 50),
+                         ("Étoiles", ["etoile_1", "etoile_2"], 12)]},
+}
+lock = threading.Lock()
+tentatives, erreurs = {}, {}
+
+
+def lire(source):
+    with zipfile.ZipFile(source) as z:
+        texte = z.read(z.namelist()[0]).decode("latin-1")
+    tirages = []
+    for ligne in csv.DictReader(io.StringIO(texte), delimiter=";"):
+        ligne["date"] = datetime.strptime(ligne["date_de_tirage"], "%d/%m/%Y").date()
+        tirages.append(ligne)
+    return sorted(tirages, key=lambda t: t["date"])
+
+
+def attendu(jeu):
+    """Date du dernier tirage qui devrait être publié (après 22 h, heure du poste)."""
+    d = (datetime.now() - timedelta(hours=22)).date()
+    while d.weekday() not in GAMES[jeu]["jours"]:
+        d -= timedelta(days=1)
+    return d
+
+
+def actualiser(jeu, forcer=False):
+    fichier = DATA / f"{jeu}.zip"
+    with lock:
+        if not forcer and fichier.exists():
+            if lire(fichier)[-1]["date"] >= attendu(jeu):
+                return
+            if time.time() - tentatives.get(jeu, 0) < 900:  # au plus un essai par quart d'heure
+                return
+        tentatives[jeu] = time.time()
+        try:
+            with urlopen(Request(GAMES[jeu]["url"], headers={"User-Agent": "tirages-local"}), timeout=30) as r:
+                contenu = r.read()
+            lire(io.BytesIO(contenu))[-1]  # archive valide et non vide avant remplacement
+            DATA.mkdir(exist_ok=True)
+            tmp = fichier.with_suffix(".tmp")
+            tmp.write_bytes(contenu)
+            tmp.replace(fichier)
+            erreurs.pop(jeu, None)
+        except Exception as e:  # on garde l'ancien fichier
+            erreurs[jeu] = str(e)
+
+
+def periode():
+    fin = date.today()
+    try:
+        return fin.replace(year=fin.year - 1), fin
+    except ValueError:  # 29 février
+        return fin.replace(year=fin.year - 1, day=28), fin
+
+
+def classement(tirages, colonnes, maximum):
+    """[(numéro, sorties, dernière sortie)] du moins sorti au plus sorti."""
+    stats = {n: [0, None] for n in range(1, maximum + 1)}
+    for t in tirages:
+        for c in colonnes:
+            s = stats[int(t[c])]
+            s[0] += 1
+            s[1] = t["date"]
+    return sorted(((n, *s) for n, s in stats.items()), key=lambda x: (x[1], x[2] or date.min, x[0]))
+
+
+def combine(rangs):
+    """[(score, rang, numéro, dernière sortie, rang d'ancienneté)], meilleur en premier.
+    score = rang de rareté + rang d'ancienneté (1 = sorti il y a le plus longtemps)."""
+    dates = sorted(x[2] or date.min for x in rangs)
+    res = []
+    for rang, (n, _, vu) in enumerate(rangs, 1):
+        anciennete = dates.index(vu or date.min) + 1  # même date = même rang
+        res.append((rang + anciennete, rang, n, vu, anciennete))
+    return sorted(res)
+
+
+def donnees(jeu):
+    debut, fin = periode()
+    tous = lire(DATA / f"{jeu}.zip")
+    return tous, [t for t in tous if debut < t["date"] <= fin]
+
+
+def boules(nom, numeros, classe):
+    return f"<span class=nom>{nom}</span>" + "".join(f"<span class='boule {classe}'>{n}</span>" for n in numeros)
+
+
+def page(actif):
+    debut, fin = periode()
+    corps = []
+    onglets = "".join(f"<a href='/?jeu={j}'{' class=actif aria-current=page' if j == actif else ''}>{g['titre']}</a>"
+                      for j, g in GAMES.items())
+    for jeu, g in [(actif, GAMES[actif])]:
+        actualiser(jeu)
+        corps.append("<section>")
+        if jeu in erreurs:
+            corps.append(f"<p class=alerte>Téléchargement impossible : {html.escape(erreurs[jeu])}</p>")
+        if not (DATA / f"{jeu}.zip").exists():
+            corps.append("</section>")
+            continue
+        tous, tirages = donnees(jeu)
+        dernier = tous[-1]["date"]
+        corps.append(f"<p>{len(tirages)} tirages sur la période. Dernier pris en compte : <b>{dernier:%d/%m/%Y}</b></p>")
+        if dernier < attendu(jeu):
+            corps.append(f"<p class=alerte>Tirage du {attendu(jeu):%d/%m/%Y} pas encore disponible.</p>")
+        rares, mixtes, details = [], [], []
+        for (nom, colonnes, maximum), classe in zip(g["groupes"], ("", "comp")):
+            rangs = classement(tirages, colonnes, maximum)
+            retenus = sorted(combine(rangs)[:len(colonnes)], key=lambda x: x[2])
+            rares.append(boules(nom, sorted(x[0] for x in rangs[:len(colonnes)]), classe))
+            mixtes.append(boules(nom, [x[2] for x in retenus], classe))
+            for score, rang, n, vu, anciennete in retenus:
+                depuis = f"{vu:%d/%m/%Y}<td>{(date.today() - vu).days}" if vu else "jamais<td>-"
+                details.append(f"<tr><td>{nom}<td><b>{n}</b><td>{rang}<td>{depuis}<td>{anciennete}<td>{score}")
+        corps.append(f"<div class=grille><h2>Grille 1 : les moins sortis</h2><p>{''.join(rares)}</p></div>")
+        corps.append(f"<div class=grille><h2>Grille 2 : rang et date de sortie</h2><p>{''.join(mixtes)}</p>"
+                     "<table><tr><th>Type<th>N°<th>Rang<th>Dernière sortie<th>Jours<th>Rang d'ancienneté<th>Score</tr>"
+                     f"{''.join(details)}</table>"
+                     "<p><small>Score = rang + rang d'ancienneté : plus il est bas, plus le numéro est rare et absent depuis longtemps.</small></p></div>")
+        corps.append("<p><small>Aucune de ces grilles n'a plus de chances de gagner qu'une autre.</small></p>")
+        corps.append("<div class=groupes>")
+        for nom, colonnes, maximum in g["groupes"]:
+            corps.append(f"<table><caption>{nom}</caption><tr><th>Rang<th>N°<th>Sorties<th>Dernière</tr>")
+            for rang, (n, total, vu) in enumerate(classement(tirages, colonnes, maximum), 1):
+                corps.append(f"<tr><td>{rang}<td><b>{n}</b><td>{total}<td>{f'{vu:%d/%m/%Y}' if vu else 'jamais'}")
+            corps.append("</table>")
+        corps.append("</div></section>")
+    return f"""<!DOCTYPE html><html lang=fr><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1"><meta http-equiv=refresh content=3600>
+<title>Numéros les moins sortis</title><style>
+body{{font-family:system-ui,sans-serif;margin:1.5rem;background:#fafafa;color:#222}}
+.grille{{background:#fff;border:1px solid #ddd;border-radius:8px;padding:0 1rem 1rem;margin-bottom:1rem}}
+.grille p{{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}} .nom{{margin:0 .3rem 0 .8rem}} .nom:first-child{{margin-left:0}}
+.boule{{display:inline-grid;place-items:center;width:2.5rem;height:2.5rem;border-radius:50%;background:#246;color:#fff;font-weight:700}}
+.comp{{background:#e8a800;color:#222}}
+nav{{display:flex;gap:.3rem;border-bottom:2px solid #246;margin-bottom:1rem}}
+nav a{{padding:.5rem 1.2rem;background:#e8e8e8;color:#222;text-decoration:none;border-radius:6px 6px 0 0}}
+nav a.actif{{background:#246;color:#fff}}
+.groupes{{display:flex;flex-wrap:wrap;gap:1.5rem;align-items:flex-start}}
+table{{border-collapse:collapse;background:#fff}} caption{{font-weight:600;padding:.3rem}}
+td,th{{border:1px solid #ddd;padding:.2rem .6rem;text-align:right}} .alerte{{color:#b00}}
+</style><h1>Numéros les moins sortis</h1>
+<p>Du {debut + timedelta(days=1):%d/%m/%Y} au {fin:%d/%m/%Y} (12 mois glissants). <a href='/actualiser?jeu={actif}'>Actualiser</a></p>
+<p>Les tirages sont indépendants : un numéro peu sorti n'a pas plus de chances de sortir.</p>
+<nav>{onglets}</nav>
+<main>{''.join(corps)}</main>"""
+
+
+class Page(BaseHTTPRequestHandler):
+    def do_GET(self):
+        url = urlsplit(self.path)
+        actif = parse_qs(url.query).get("jeu", ["loto"])[0]
+        if actif not in GAMES:
+            actif = "loto"
+        if url.path == "/actualiser":
+            for jeu in GAMES:
+                actualiser(jeu, forcer=True)
+            self.send_response(303)
+            self.send_header("Location", f"/?jeu={actif}")
+            self.end_headers()
+        elif url.path == "/":
+            contenu = page(actif).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(contenu)))
+            self.end_headers()
+            self.wfile.write(contenu)
+        else:
+            self.send_error(404)
+
+
+def surveiller():
+    while True:
+        for jeu in GAMES:
+            try:
+                actualiser(jeu)
+            except Exception as e:
+                erreurs[jeu] = str(e)
+        time.sleep(3600)
+
+
+def controler():
+    for jeu, g in GAMES.items():
+        _, tirages = donnees(jeu)
+        for nom, colonnes, maximum in g["groupes"]:
+            c = classement(tirages, colonnes, maximum)
+            total = sum(x[1] for x in c)
+            assert total == len(tirages) * len(colonnes)
+            print("  grille 2 :", sorted(x[2] for x in combine(c)[:len(colonnes)]))
+            print(f"{g['titre']} / {nom} : {len(tirages)} tirages, total {total} OK, moins sortis",
+                  [(n, k) for n, k, _ in c[:5]])
+
+
+if __name__ == "__main__":
+    if "--check" in sys.argv:
+        controler()
+    else:
+        threading.Thread(target=surveiller, daemon=True).start()
+        print(f"http://127.0.0.1:{PORT}")
+        ThreadingHTTPServer(("127.0.0.1", PORT), Page).serve_forever()
