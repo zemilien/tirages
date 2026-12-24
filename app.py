@@ -1,4 +1,4 @@
-"""Classement des numéros Loto / EuroMillions sur 12 mois glissants (données FDJ)."""
+"""Classement des numéros Loto / EuroMillions depuis les règles de tirage actuelles (données FDJ)."""
 import csv, html, io, sys, threading, time, zipfile
 from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -11,9 +11,11 @@ BASE = "https://www.sto.api.fdj.fr/anonymous/service-draw-info/v3/documentations
 PORT = 8765
 GAMES = {
     "loto": {"titre": "Loto", "url": BASE + "afp6", "jours": (0, 2, 5),
+             "debut": date(2008, 10, 6), "anciennes": ["afm6", "afn6", "afo6"],
              "groupes": [("Numéros", [f"boule_{i}" for i in range(1, 6)], 49),
                          ("Numéro chance", ["numero_chance"], 10)]},
     "euro": {"titre": "EuroMillions", "url": BASE + "afe6", "jours": (1, 4),
+             "debut": date(2016, 9, 27), "anciennes": ["afc6", "afd6"],
              "groupes": [("Numéros", [f"boule_{i}" for i in range(1, 6)], 50),
                          ("Étoiles", ["etoile_1", "etoile_2"], 12)]},
 }
@@ -39,34 +41,43 @@ def attendu(jeu):
     return d
 
 
+def telecharger(url, fichier):
+    with urlopen(Request(url, headers={"User-Agent": "tirages-local"}), timeout=30) as r:
+        contenu = r.read()
+    lire(io.BytesIO(contenu))[-1]  # archive valide et non vide avant remplacement
+    DATA.mkdir(exist_ok=True)
+    tmp = fichier.with_suffix(".tmp")
+    tmp.write_bytes(contenu)
+    tmp.replace(fichier)
+
+
+def anciennes(jeu):
+    """Archives closes : téléchargées une seule fois."""
+    fichiers = []
+    for code in GAMES[jeu]["anciennes"]:
+        fichier = DATA / f"{jeu}-{code}.zip"
+        if not fichier.exists():
+            telecharger(BASE + code, fichier)
+        fichiers.append(fichier)
+    return fichiers
+
+
 def actualiser(jeu, forcer=False):
     fichier = DATA / f"{jeu}.zip"
     with lock:
-        if not forcer and fichier.exists():
-            if lire(fichier)[-1]["date"] >= attendu(jeu):
+        complet = fichier.exists() and all((DATA / f"{jeu}-{c}.zip").exists() for c in GAMES[jeu]["anciennes"])
+        if not forcer:
+            if complet and lire(fichier)[-1]["date"] >= attendu(jeu):
                 return
             if time.time() - tentatives.get(jeu, 0) < 900:  # au plus un essai par quart d'heure
                 return
         tentatives[jeu] = time.time()
         try:
-            with urlopen(Request(GAMES[jeu]["url"], headers={"User-Agent": "tirages-local"}), timeout=30) as r:
-                contenu = r.read()
-            lire(io.BytesIO(contenu))[-1]  # archive valide et non vide avant remplacement
-            DATA.mkdir(exist_ok=True)
-            tmp = fichier.with_suffix(".tmp")
-            tmp.write_bytes(contenu)
-            tmp.replace(fichier)
+            anciennes(jeu)
+            telecharger(GAMES[jeu]["url"], fichier)
             erreurs.pop(jeu, None)
-        except Exception as e:  # on garde l'ancien fichier
+        except Exception as e:  # on garde les anciens fichiers
             erreurs[jeu] = str(e)
-
-
-def periode():
-    fin = date.today()
-    try:
-        return fin.replace(year=fin.year - 1), fin
-    except ValueError:  # 29 février
-        return fin.replace(year=fin.year - 1, day=28), fin
 
 
 def classement(tirages, colonnes, maximum):
@@ -92,9 +103,10 @@ def combine(rangs):
 
 
 def donnees(jeu):
-    debut, fin = periode()
-    tous = lire(DATA / f"{jeu}.zip")
-    return tous, [t for t in tous if debut < t["date"] <= fin]
+    """Tous les tirages joués avec les règles actuelles, du plus ancien au plus récent."""
+    fichiers = [DATA / f"{jeu}-{c}.zip" for c in GAMES[jeu]["anciennes"]] + [DATA / f"{jeu}.zip"]
+    tirages = [t for f in fichiers for t in lire(f) if t["date"] >= GAMES[jeu]["debut"]]
+    return sorted(tirages, key=lambda t: t["date"])
 
 
 def boules(nom, numeros, classe):
@@ -102,7 +114,6 @@ def boules(nom, numeros, classe):
 
 
 def page(actif, statique=False):
-    debut, fin = periode()
     corps = []
     liens = {"loto": "./", "euro": "euro.html"} if statique else {j: f"/?jeu={j}" for j in GAMES}
     maj = (f"Mis à jour le {datetime.now():%d/%m/%Y à %H:%M}." if statique
@@ -115,12 +126,12 @@ def page(actif, statique=False):
         corps.append("<section>")
         if jeu in erreurs:
             corps.append(f"<p class=alerte>Téléchargement impossible : {html.escape(erreurs[jeu])}</p>")
-        if not (DATA / f"{jeu}.zip").exists():
+        if not all(f.exists() for f in [DATA / f"{jeu}.zip"] + [DATA / f"{jeu}-{c}.zip" for c in g["anciennes"]]):
             corps.append("</section>")
             continue
-        tous, tirages = donnees(jeu)
-        dernier = tous[-1]["date"]
-        corps.append(f"<p>{len(tirages)} tirages sur la période. Dernier pris en compte : <b>{dernier:%d/%m/%Y}</b></p>")
+        tirages = donnees(jeu)
+        dernier = tirages[-1]["date"]
+        corps.append(f"<p>{len(tirages)} tirages depuis le {tirages[0]['date']:%d/%m/%Y}. Dernier pris en compte : <b>{dernier:%d/%m/%Y}</b></p>")
         if dernier < attendu(jeu):
             corps.append(f"<p class=alerte>Tirage du {attendu(jeu):%d/%m/%Y} pas encore disponible.</p>")
         rares, mixtes, details = [], [], []
@@ -167,7 +178,7 @@ body{{margin:.6rem;font-size:.9rem}} h1{{font-size:1.4rem}}
 nav a{{flex:1;text-align:center;padding:.8rem}}
 }}
 </style><h1>Numéros les moins sortis</h1>
-<p>Du {debut + timedelta(days=1):%d/%m/%Y} au {fin:%d/%m/%Y} (12 mois glissants). {maj}</p>
+<p>Tous les tirages joués avec les règles actuelles. {maj}</p>
 <p>Les tirages sont indépendants : un numéro peu sorti n'a pas plus de chances de sortir.</p>
 <nav>{onglets}</nav>
 <main>{''.join(corps)}</main>"""
@@ -221,7 +232,9 @@ def generer(dossier):
 
 def controler():
     for jeu, g in GAMES.items():
-        _, tirages = donnees(jeu)
+        tirages = donnees(jeu)
+        assert len({t['date'] for t in tirages}) == len(tirages), 'dates en double'
+        print(f"{g['titre']} : du {tirages[0]['date']:%d/%m/%Y} au {tirages[-1]['date']:%d/%m/%Y}")
         for nom, colonnes, maximum in g["groupes"]:
             c = classement(tirages, colonnes, maximum)
             total = sum(x[1] for x in c)
