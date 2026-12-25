@@ -1,4 +1,4 @@
-"""Classement des numéros Loto / EuroMillions depuis les règles de tirage actuelles (données FDJ)."""
+"""Classement des numéros Loto / EuroMillions / EuroDreams depuis les règles de tirage actuelles (données FDJ)."""
 import csv, html, io, sys, threading, time, zipfile
 from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -18,6 +18,10 @@ GAMES = {
              "debut": date(2016, 9, 27), "anciennes": ["afc6", "afd6"],
              "groupes": [("Numéros", [f"boule_{i}" for i in range(1, 6)], 50),
                          ("Étoiles", ["etoile_1", "etoile_2"], 12)]},
+    "dreams": {"titre": "EuroDreams", "url": BASE + "afa5", "jours": (0, 3),
+               "debut": date(2023, 11, 6), "anciennes": [],
+               "groupes": [("Numéros", [f"boule_{i}" for i in range(1, 7)], 40),
+                           ("Numéro Dream", ["numero_dream"], 5)]},
 }
 lock = threading.Lock()
 tentatives, erreurs = {}, {}
@@ -115,7 +119,7 @@ def boules(nom, numeros, classe):
 
 def page(actif, statique=False):
     corps = []
-    liens = {"loto": "./", "euro": "euro.html"} if statique else {j: f"/?jeu={j}" for j in GAMES}
+    liens = {"loto": "./", "euro": "euro.html", "dreams": "dreams.html"} if statique else {j: f"/?jeu={j}" for j in GAMES}
     maj = (f"Mis à jour le {datetime.now():%d/%m/%Y à %H:%M}." if statique
            else f"<a href='/actualiser?jeu={actif}'>Actualiser</a>")
     onglets = "".join(f"<a href='{liens[j]}'{' class=actif aria-current=page' if j == actif else ''}>{g['titre']}</a>"
@@ -225,7 +229,7 @@ def generer(dossier):
         sys.exit(f"Téléchargement impossible : {erreurs}")
     sortie = Path(dossier)
     sortie.mkdir(exist_ok=True)
-    for jeu, nom in (("loto", "index.html"), ("euro", "euro.html")):
+    for jeu, nom in (("loto", "index.html"), ("euro", "euro.html"), ("dreams", "dreams.html")):
         (sortie / nom).write_text(page(jeu, statique=True), encoding="utf-8")
         print("écrit", sortie / nom)
 
