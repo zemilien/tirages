@@ -23,6 +23,11 @@ GAMES = {
                "groupes": [("Numéros", [f"boule_{i}" for i in range(1, 7)], 40),
                            ("Numéro Dream", ["numero_dream"], 5)]},
 }
+THEMES = {  # couleurs évoquant chaque jeu, sans logo
+    "loto": ("#0089c4", "#eef8fd", "#e1232c", "#fff"),
+    "euro": ("#0b1f6b", "#eef0f9", "#f5c400", "#0b1f6b"),
+    "dreams": ("#8b25a8", "#f8eefb", "#e83e8c", "#fff"),
+}
 lock = threading.Lock()
 tentatives, erreurs = {}, {}
 
@@ -122,7 +127,7 @@ def page(actif, statique=False):
     liens = {"loto": "./", "euro": "euro.html", "dreams": "dreams.html"} if statique else {j: f"/?jeu={j}" for j in GAMES}
     maj = (f"Mis à jour le {datetime.now():%d/%m/%Y à %H:%M}." if statique
            else f"<a href='/actualiser?jeu={actif}'>Actualiser</a>")
-    onglets = "".join(f"<a href='{liens[j]}'{' class=actif aria-current=page' if j == actif else ''}>{g['titre']}</a>"
+    onglets = "".join(f"<a href='{liens[j]}' style='--t:{THEMES[j][0]}'{' class=actif aria-current=page' if j == actif else ''}>{g['titre']}</a>"
                       for j, g in GAMES.items())
     for jeu, g in [(actif, GAMES[actif])]:
         if not statique:
@@ -162,19 +167,25 @@ def page(actif, statique=False):
                 corps.append(f"<tr><td>{rang}<td><b>{n}</b><td>{total}<td>{f'{vu:%d/%m/%Y}' if vu else 'jamais'}")
             corps.append("</table>")
         corps.append("</div></section>")
+    c, fond, a, af = THEMES[actif]
     return f"""<!DOCTYPE html><html lang=fr><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1"><meta http-equiv=refresh content=3600>
 <title>Numéros les moins sortis</title><style>
-body{{font-family:system-ui,sans-serif;margin:1.5rem;background:#fafafa;color:#222}}
+:root{{--c:{c};--fond:{fond};--a:{a};--af:{af}}}
+body{{font-family:system-ui,sans-serif;margin:1.5rem;background:var(--fond);color:#222}}
+header{{background:var(--c);color:#fff;border-radius:12px;padding:1rem 1.2rem;margin-bottom:1rem}}
+header h1{{margin:0}} header p{{margin:.3rem 0 0;font-size:.95rem}} h2{{color:var(--c)}}
 .grille{{background:#fff;border:1px solid #ddd;border-radius:8px;padding:0 1rem 1rem;margin-bottom:1rem}}
 .grille p{{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}} .nom{{margin:0 .3rem 0 .8rem}} .nom:first-child{{margin-left:0}}
-.boule{{display:inline-grid;place-items:center;width:2.5rem;height:2.5rem;border-radius:50%;background:#246;color:#fff;font-weight:700}}
-.comp{{background:#e8a800;color:#222}}
-nav{{display:flex;gap:.3rem;border-bottom:2px solid #246;margin-bottom:1rem}}
-nav a{{padding:.5rem 1.2rem;background:#e8e8e8;color:#222;text-decoration:none;border-radius:6px 6px 0 0}}
-nav a.actif{{background:#246;color:#fff}}
+.boule{{display:inline-grid;place-items:center;width:2.5rem;height:2.5rem;border-radius:50%;background:var(--c);color:#fff;font-weight:700}}
+.comp{{background:var(--a);color:var(--af)}}
+.jeu-euro .boule.comp{{border-radius:0;clip-path:polygon(50% 0,63% 33%,100% 36%,72% 60%,82% 98%,50% 77%,18% 98%,28% 60%,0 36%,37% 33%);width:3rem;height:3rem}}
+.jeu-loto .boule:not(.comp){{box-shadow:inset 0 0 0 3px #ffffff55}}
+nav{{display:flex;gap:.3rem;border-bottom:3px solid var(--c);margin-bottom:1rem}}
+nav a{{padding:.5rem 1.2rem;background:#fff;color:var(--t);font-weight:600;text-decoration:none;border-radius:6px 6px 0 0}}
+nav a.actif{{background:var(--t);color:#fff}}
 .groupes{{display:flex;flex-wrap:wrap;gap:1.5rem;align-items:flex-start}}
-table{{border-collapse:collapse;background:#fff}} caption{{font-weight:600;padding:.3rem}}
+table{{border-collapse:collapse;background:#fff}} caption{{font-weight:600;padding:.3rem;color:var(--c)}} th{{background:var(--c);color:#fff}}
 td,th{{border:1px solid #ddd;padding:.2rem .6rem;text-align:right}} .alerte{{color:#b00}}
 .defile{{overflow-x:auto}}
 @media (max-width:600px){{
@@ -183,11 +194,12 @@ body{{margin:.6rem;font-size:.9rem}} h1{{font-size:1.4rem}}
 .boule{{width:2.3rem;height:2.3rem}} .grille .nom{{flex-basis:100%;margin:0}}
 nav a{{flex:1;text-align:center;padding:.8rem}}
 }}
-</style><h1>Numéros les moins sortis</h1>
+</style><body class=jeu-{actif}><header><h1>{GAMES[actif]['titre']}</h1><p>Numéros les moins sortis</p></header>
 <p>Tous les tirages joués avec les règles actuelles. {maj}</p>
 <p>Les tirages sont indépendants : un numéro peu sorti n'a pas plus de chances de sortir.</p>
 <nav>{onglets}</nav>
-<main>{''.join(corps)}</main>"""
+<main>{''.join(corps)}</main>
+<footer><small>Site personnel et non officiel, sans lien avec la FDJ (La Française des Jeux), qui ne l'édite ni ne l'approuve. Loto, EuroMillions et EuroDreams sont des marques de leurs titulaires respectifs. Seuls les résultats publiés par la FDJ sur son site font foi.</small></footer>"""
 
 
 class Page(BaseHTTPRequestHandler):
