@@ -152,7 +152,9 @@ def page(actif, statique=False):
                      "<div class=defile><table><tr><th>Type<th>N°<th>Rang<th>Dernière sortie<th>Jours<th>Rang d'ancienneté<th>Score</tr>"
                      f"{''.join(details)}</table></div>"
                      "<p><small>Score = rang + rang d'ancienneté : plus il est bas, plus le numéro est rare et absent depuis longtemps.</small></p></div>")
-        corps.append("<p><small>Aucune de ces grilles n'a plus de chances de gagner qu'une autre.</small></p>")
+        resultat = "".join(boules(nom, sorted(int(tirages[-1][c]) for c in colonnes), classe)
+                           for (nom, colonnes, _), classe in zip(g["groupes"], ("", "comp")))
+        corps.append(f"<div class=grille><h2>Dernier tirage : {dernier:%d/%m/%Y}</h2><p>{resultat}</p></div>")
         corps.append("<div class=groupes>")
         for nom, colonnes, maximum in g["groupes"]:
             corps.append(f"<table><caption>{nom}</caption><tr><th>Rang<th>N°<th>Sorties<th>Dernière</tr>")
